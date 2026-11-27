@@ -159,4 +159,10 @@ func (c *Client) FetchRobotName(ctx context.Context, deviceCode string) (string,
 
 测试涵盖成功、全部中间态和终态、重复及回退切换、精确请求字段、STREAM / HTTPS、参数与响应校验、取消 / deadline / 总预算 / nonce TTL / device TTL、回调错误与 panic、凭据脱敏、错误信息脱敏、body 上限与关闭、重定向及所有阶段无重试。机器人名称覆盖：`settings` 恰为 JSON 字符串且解析后等于 trim 后的名称、引号 / 反斜杠 / 换行 / emoji / `<>&` 等特殊字符按 JSON 解析后的值往返、UTF-16 长度边界（64 通过、65 拒绝且零请求；32 个 emoji 通过、33 个拒绝）、空串 / 纯空白不发送、`robot_name` 缺失 / `null` / 空白 / 非字符串类型、非 `SUCCESS` 响应里的 `robot_name` 被忽略，以及命令行 `--mock --robot-name` 打印名称且不打印密钥。欢迎语覆盖：`welcome_message` 是 begin 顶层字段且 `settings` 里没有它、与 `RobotName` 同时提供互不干扰（STREAM / HTTPS）、特殊字符按 JSON 解析后的值往返、码点边界（499 个 ASCII 通过、500 个拒绝且零请求；499 个 emoji 即 998 个 UTF-16 码元通过、500 个 emoji 拒绝，证明按码点而非 UTF-16 计数）、空串 / 纯空白不发送、带欢迎语时 begin 的 `errcode != 0` 报 `API_ERROR` 且不重试。`FetchRobotName` 覆盖：恰好一次 poll 且请求体恰为 `device_code`（无 init / begin / 等待）、成功响应里的凭据不进入返回值或错误、`robot_name` 缺失 / `null` / 空白 / 非字符串、`FAIL` / `EXPIRED` → `SESSION_EXPIRED`、中间态与未知状态 → `PROTOCOL_ERROR`、空白 device code / 预取消 ctx 零请求、网络失败 / 请求超时 / 调用中取消 / 调用中 deadline 各自的错误分类且不重试、注册结果含 `DeviceCode` 且默认格式化 / JSON 序列化脱敏，以及命令行 `--mock --robot-name 灵跃 --welcome-message 你好` 输出两者（标注模拟）和改名后的名称且不含任何密钥或 device code。时间边界主要使用假时钟，真实 context 到期的最小测试使用纳秒请求预算，不实等秒级 TTL。
 
-未调用生产接口，未验证线上部署的响应与契约是否一致（包括 `welcome_message` 的实际发送效果与 device code 的真实有效期），也不提供自动重试、服务端取消、持久化、完整二维码 UI 或应用消息连接能力。
+示例不提供自动重试、服务端取消、持久化、完整二维码 UI 或应用消息连接能力。
+
+## 验证范围
+
+- **离线**：自动化测试与 `--mock` 全部通过，不访问真实接口。
+- **线上冒烟（2026-11-27，未扫码）**：直接调用本实现，用真实网络走通了 init、带机器人名称与欢迎语的 begin、首次 poll 返回 `WAITING`，随后取消；没有创建应用，也没有发送欢迎语。线上返回的验证链接为 HTTPS，域名 `open-dev.dingtalk.com`，带预填的 `robotName` 参数。
+- **未实测**：扫码之后的 `SUCCESS` 响应与 `robot_name` 的真实返回、`welcome_message` 的实际发送、device code 的真实有效期、注册后的名称查询、HTTPS 模式的 begin，以及请求在途时被中断的取消。
