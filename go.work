@@ -1,6 +1,7 @@
 go 1.22.3
 
 use (
+	./app_registration
 	./bot_card_callback
 	./bot_echo_markdown
 	./bot_echo_streaming
