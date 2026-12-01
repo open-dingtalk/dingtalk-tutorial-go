@@ -128,7 +128,7 @@ func TestCallbacksErrorPanicAndNoSuccessBeforeValidation(t *testing.T) {
 }
 
 func TestCredentialsRepresentationsAreRedacted(t *testing.T) {
-	creds := Credentials{ClientID: "client-private", ClientSecret: "secret-private", AgentID: "agent-private", RobotCode: "robot-private", UnifiedAppID: "app-private", RobotName: "name-private", DeviceCode: "device-private", Mode: HTTPS}
+	creds := Credentials{ClientID: "client-private", ClientSecret: "secret-private", AgentID: "agent-private", RobotCode: "robot-private", UnifiedAppID: "app-private", RobotName: "name-private", UserID: "staff-private", CorpID: "corp-private", DeviceCode: "device-private", Mode: HTTPS}
 	for _, value := range []any{creds, &creds, []Credentials{creds}, map[string]any{"result": &creds}} {
 		b, err := json.Marshal(value)
 		if err != nil {

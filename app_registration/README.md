@@ -1,13 +1,25 @@
 # Go 扫码注册参考实现
 
-独立 Go 模块，要求 **Go 1.22+**，只使用标准库。行为契约见随附的 `CONTRACT.md`，不是正式 SDK，不依赖 OpenAPI / Channel / Stream SDK，也不会连接消息通道或自动打印、保存凭据。欢迎语由平台在新机器人的单聊里发送，本示例只负责在 begin 时把自定义文案交给服务端。
+独立 Go 模块，要求 **Go 1.22+**，只使用标准库。行为契约见本目录上一级的 `../CONTRACT.md`，不是正式 SDK，不依赖 OpenAPI / Channel / Stream SDK，也不会连接消息通道或自动打印、保存凭据。欢迎语由平台在新机器人的单聊里发送，本示例只负责在 begin 时把自定义文案交给服务端。
+
+## 运行环境与安装
+
+- 安装 Go 1.22 或更新版本，并保证 `go version`、`go env GOMOD` 可用。本模块的运行时代码、CLI 和测试均只使用 Go 标准库，无需另外安装第三方 Go 依赖。
+- `go.mod` 中的模块路径 `example.com/dingtalk-app-registration` 是**示例占位符，不是可从公网 `go get` 下载的模块**。不要对该路径执行 `go get`，也不要把它当作已发布 SDK 的 import 地址。
+- 直接使用时，复制整个 `go/` 目录到自己的示例目录，在该目录执行 `go test` / `go run`；集成到已有 Go 模块时，可复制包源码并调整 import，或保留此目录为本地模块后，在宿主 `go.mod` 使用本地文件路径：
+  ```sh
+  go mod edit -require=example.com/dingtalk-app-registration@v0.0.0
+  go mod edit -replace=example.com/dingtalk-app-registration=../dingtalk-app-registration-examples/go
+  ```
+  将 replace 右侧换成实际的本地相对或绝对路径。这里的版本号与 `example.com` 路径都只是本地示例标识，不表示公网存在该版本；部署到其它机器时也要一起带上本地目录。
+- 上述零第三方依赖仅指本注册示例。**Channel SDK 是另一套可选的运行期消息接入依赖，有它自己的安装、版本和凭据要求**；`STREAM` 注册模式不会自动下载、配置或启动 Channel SDK。需要接收消息/卡片回调的宿主应另行按照所选 Channel SDK 的文档接入，不要把这些要求与本模块的标准库依赖混为一谈。
 
 ## 快速验证（完全离线）
 
 在本目录执行：
 
 ```sh
-go test -race ./...
+go test -race -count=1 ./...
 go vet ./...
 go run ./cmd/register
 go run ./cmd/register --mock
@@ -39,6 +51,7 @@ go run ./cmd/register --run --mode HTTPS --outgoing-url https://your-host.exampl
 
 ```go
 func NewClient(cfg Config) (*Client, error)
+func BuildScopeGrantLink(clientID string, source *string) (string, error)
 func (c *Client) Register(ctx context.Context, opts Options) (*Credentials, error)
 func (c *Client) FetchRobotName(ctx context.Context, deviceCode string) (string, error)
 func (c *Client) CloseIdleConnections()
@@ -73,6 +86,8 @@ if err != nil {
 }
 // creds.ClientID / creds.ClientSecret 可供宿主显式读取。
 // creds.RobotName 是服务端返回的、已发布的机器人名称；空串表示服务端未返回。
+// creds.UserID 是完成授权操作的用户 staffId，creds.CorpID 是应用所属组织 corpId。
+// 两者均来自 SUCCESS 的 user_id / corp_id，空串表示服务端未提供；不用于推导身份。
 // creds.DeviceCode 是本次会话的 device code（会话敏感，见下文），可用于再次查询名称。
 // 本参考实现不自动使用、打印、写盘或建立连接。
 _ = creds
@@ -86,7 +101,21 @@ if err != nil {
 _ = name // 服务端此刻的生效名称；空串表示服务端未返回
 ```
 
-`HTTPS` 模式必须提供合法 HTTPS `OutgoingURL`，禁止 URL 内用户名/密码；`STREAM` 禁止提供该字段。模式区分大小写。可用 `Source *string` 区分“未提供”和空值。`Timeout` 零值为两小时，负数非法；既可缩短也可延长。`OnQRCode` 必需，`OnState` 可选。`RobotName string` 零值即未提供，规则见下文「机器人名称」；`WelcomeMessage string` 零值即未提供，规则见下文「欢迎语」，两者互相独立、可同时提供。
+`HTTPS` 模式必须提供合法 HTTPS `OutgoingURL`，禁止 URL 内用户名/密码；`STREAM` 禁止提供该字段。模式区分大小写。可用 `Source *string` 区分“未提供”和空值。`Timeout` 零值为两小时，负数非法；既可缩短也可延长。`OnQRCode` 必需，`OnState` 与 `OnScopeGrantReady` 可选。`RobotName string` 零值即未提供，规则见下文「机器人名称」；`WelcomeMessage string` 零值即未提供，规则见下文「欢迎语」，两者互相独立、可同时提供。
+
+### scope 权限补充引导
+
+```go
+func BuildScopeGrantLink(clientID string, source *string) (string, error)
+```
+
+该纯字符串函数固定生成 `https://open-dev.dingtalk.com/page/scope` 链接，使用标准库 `url.Values.Encode()` 编码 query。`clientID` 会先 trim；空白值报 `INVALID_OPTIONS`、stage=`validate`，零请求。`source=nil` 时省略参数；非 nil 时原样保留（包括空串，生成 `source=`）。没有也不接受 `scopes` 入参。它只定位已有应用和来源，不携带 scope 清单、client secret、device code 或操作者身份，**不联网、不自动打开页面、不授予权限**。
+
+此引导**仅适用于企业内部应用**。操作者需登录应用所属企业，并具备该应用的管理员、所有者（owner）或协作者权限。缺少哪些权限由页面根据平台默认权限集、已授权项和在途项实时计算，不在 URL 中传 scope；默认集、免审/需审规则和审批流程均由平台处理。
+
+`Options.OnScopeGrantReady func(ScopeGrantInfo) error` 是可选的同步通知。仅在注册结果完整校验成功、原 `SUCCESS` 的 `OnState` 回调成功之后调用一次；`ScopeGrantInfo` 含 `ClientID`、原始非空白 `Source` 和由上述函数构造的 `URL`，不含 client secret 或 device code。注册时未传 `Source` 或其为空白时仍可正常注册，但不调用该回调。回调 error/panic 与其他回调一样归为 `CALLBACK_ERROR`，返回后检查取消和预算，出错时不返回注册结果。未设置回调时行为不变。收到通知只表示可以引导操作者去补充权限，不表示已经授权；本库绝不自动授权或打开链接。宿主也可对任意已有企业内部应用直接调用 `BuildScopeGrantLink`，无需重新注册。
+
+CLI 在注册成功后、且提供了非空白 `--source` 时展示引导链接；`--mock` 明确标注为模拟，`--run` 只展示提示。两者都不会自动访问该链接，链接中的 `clientId` 不是密钥，输出仍不包含 client secret 或 device code。
 
 ### 时间与回调
 
@@ -94,7 +123,7 @@ _ = name // 服务端此刻的生效名称；空串表示服务端未返回
 - 内部默认使用 `time.Now()` 携带的单调时钟；展示期限为墙钟 Unix 毫秒。总预算从注册开始计入网络、回调、等待；init nonce TTL 从 init 发出时起算，device TTL 从 begin 发出时起算。
 - begin 完成后，实际预算取总预算、device TTL 和调用者 context deadline 的较早者。nonce 过期不发送 begin；过期二维码不交付回调。超时与取消不伪造服务端状态。
 - 第一次 poll 前先等待 `interval`，之后每次请求完成才重新等待，无会话内并发 poll。重复状态不重复通知，允许 `SELECTING → CREATING` 等中间态切换。
-- 成功时先完整校验凭据及模式，再通知 `SUCCESS`。`FAIL` / `EXPIRED` 先通知对应状态，再返回专用错误。未知状态为协议错误。
+- 成功时先完整校验凭据及模式，再通知 `SUCCESS`；配置了 `OnScopeGrantReady` 且注册 `Source` 非空白时，随后再通知 scope 引导链接。`FAIL` / `EXPIRED` 先通知对应状态，再返回专用错误。未知状态为协议错误。
 - 回调同步调用；返回 error 或 panic 转换为 `CALLBACK_ERROR`，不保留原始异常。回调返回后再次检查取消和预算。Go 无法安全强制终止任意同步回调，宿主必须保证回调短时、不阻塞；`runtime.Goexit` 等非正常控制流也不属于可恢复的 panic。
 
 ### HTTP、安全与错误
@@ -117,7 +146,9 @@ _ = name // 服务端此刻的生效名称；空串表示服务端未返回
 
 错误分类：`INVALID_OPTIONS`、`ABORTED`、`TIMEOUT`、`REQUEST_TIMEOUT`、`INIT_OUTCOME_UNKNOWN`、`BEGIN_OUTCOME_UNKNOWN`、`TRANSPORT_ERROR`、`HTTP_ERROR`、`API_ERROR`、`PROTOCOL_ERROR`、`CALLBACK_ERROR`、`REGISTRATION_FAILED`、`SESSION_EXPIRED`。init / begin 的网络失败、请求超时或响应读取失败使用相应 `OUTCOME_UNKNOWN`，说明“结果未知，不要盲重试”；显式本地取消和总预算超时仍为 `ABORTED` / `TIMEOUT`。
 
-`Credentials.String()`、`GoString()` 和 `MarshalJSON()` 都脱敏（所有字段包括 `RobotName`、`DeviceCode` 均为 `json:"-"`），包括值、指针以及常见嵌套格式化 / JSON 序列化。实际字段仍可访问；若宿主显式记录 `creds.ClientSecret`、反射拆解对象或自定义序列化，脱敏保护不再适用。服务端 ID 只接收字符串，不数值化，不从其他字段猜值。只有请求 STREAM 才允许成功响应省略 mode。
+`Credentials.String()`、`GoString()` 和 `MarshalJSON()` 都脱敏（所有字段包括 `RobotName`、`UserID`、`CorpID`、`DeviceCode` 均为 `json:"-"`），包括值、指针以及常见嵌套格式化 / JSON 序列化。实际字段仍可访问；若宿主显式记录 `creds.ClientSecret`、反射拆解对象或自定义序列化，脱敏保护不再适用。服务端 ID 只接收字符串，不数值化，不从其他字段猜值。只有请求 STREAM 才允许成功响应省略 mode。
+
+`SUCCESS` 还可选返回 `user_id`、`corp_id`，分别映射 `Credentials.UserID`（完成授权操作的用户 staffId）与 `Credentials.CorpID`（应用所属组织 corpId）。键缺失、`null`、空串或纯空白均保持空串；非空字符串原样保留；数字、布尔、对象或数组报 `PROTOCOL_ERROR`、stage=`poll`。非 `SUCCESS` 响应中的这两个字段一律忽略。它们只来自服务端，不从 device code、预填名称或其他字段推导，也不能替代权限页的操作者身份校验。`FetchRobotName` 遇到这两个字段时与其他凭据一样丢弃，仍只返回名称。
 
 **`Credentials.DeviceCode` 是会话敏感信息**，与 App Secret、nonce 同级：注册成功时始终存在，等于 begin 响应的 `device_code`。在有效期内（begin 起 7200 秒）凭它可以重复 poll 取回该会话的凭据，因此不要写日志、落盘或随响应返回给前端；示例程序不打印它。它的用途只有一个：在有效期内调用 `FetchRobotName` 查询当前名称（见下文）。
 
@@ -145,7 +176,7 @@ func (c *Client) FetchRobotName(ctx context.Context, deviceCode string) (string,
 - 用途：对**已完成**的注册会话，读取此刻的生效机器人名称。用户在开发者后台改名后，再次 poll 得到的 `robot_name` 会随之变化（名称实时读取），因此不要长期缓存注册时拿到的 `Credentials.RobotName`。
 - 行为：只发**一次** `POST /app/registration/poll`，请求体恰为 `{"device_code": ...}`（原样发送，不 trim）；不 init、不 begin、不等待、不重试、不触发回调。只受调用者 `ctx` 与 `Config.RequestTimeout` 约束（没有会话预算）。
 - `device_code` 有效期为 begin 起 7200 秒。过期后服务端返回 `status=FAIL` 或 `EXPIRED`，对应 `SESSION_EXPIRED`、stage=`poll`——这正是「已不可查询」的信号，宿主不应据此重新注册。
-- 成功响应里除 `robot_name` 外还可能再次带上 `client_id`、`client_secret`、`agent_id`、`robot_code`、`unified_app_id`、`mode` 等；库**一律丢弃**，只返回名称字符串。
+- 成功响应里除 `robot_name` 外还可能再次带上 `client_id`、`client_secret`、`agent_id`、`robot_code`、`unified_app_id`、`user_id`、`corp_id`、`mode` 等；库**一律丢弃**，只返回名称字符串。
 - `robot_name` 的读取口径与 `Register` 一致：非空字符串原样返回（不 trim）；缺失 / `null` / 纯空白返回空串和 nil error；其他 JSON 类型报 `PROTOCOL_ERROR`、stage=`poll`。
 - 错误语义（均为 `*registration.Error`，不含 device code、名称以外的响应内容或任何凭据）：
   - 空白 `deviceCode` 或 nil ctx → `INVALID_OPTIONS`，stage=`validate`，零请求；ctx 已取消 / 已超时 → `ABORTED` / `TIMEOUT`，stage=`validate`，零请求（先校验入参，再看 ctx，与 `Register` 一致）。
@@ -153,11 +184,24 @@ func (c *Client) FetchRobotName(ctx context.Context, deviceCode string) (string,
   - `status=SUCCESS` → 名称；`FAIL` / `EXPIRED` → `SESSION_EXPIRED`；其他状态（`WAITING` 等中间态，说明会话其实还没完成，以及未知状态）→ `PROTOCOL_ERROR`。以上 stage 均为 `poll`。
   - 网络失败 / 响应读取失败 → `TRANSPORT_ERROR`；单请求超时（`Config.RequestTimeout` 到期）→ `REQUEST_TIMEOUT`；请求中 ctx 被取消 → `ABORTED`，ctx deadline 到期 → `TIMEOUT`。没有任何 `OUTCOME_UNKNOWN`：这是只读查询，宿主可自行决定是否再查。
 
+### 运行期消息与卡片回调（需另行接入 Channel SDK）
+
+`Register` 只完成扫码注册，不会启动 Stream 连接、注册回调或接收消息。宿主若还要在机器人运行期处理 IM 消息与互动卡片动作，需使用创建结果中的应用凭据，按所选 **Channel SDK** 的文档另行初始化客户端，并至少处理：
+
+| 运行期 topic | 用途 |
+| --- | --- |
+| `/v1.0/im/bot/messages/get` | 接收机器人 IM 消息 |
+| `/v1.0/card/instances/callback` | 接收互动卡片动作回调 |
+
+Channel SDK 的 `OnCardAction` 订阅应对应 `/v1.0/card/instances/callback`；具体回调结构体、应答方式、重连和鉴权配置以所用 SDK 版本为准。本模块没有 `OnCardAction` 实现，也不会替宿主完成该订阅。
+
+这里只说明这两个运行期入口，**不表示注册会自动配置 reaction、入退群、文档评论等完整事件模板**。这些能力需要相应平台配置、模板和宿主订阅，不能由 `Mode: STREAM` 或本示例推断为已经具备。
+
 ## 测试注入与局限
 
 `Config` 提供独立的 `Transport http.RoundTripper`、`Now func() time.Time`、`Wait func(context.Context, time.Duration) error`，便于完全离线测试。假等待函数应推进假时钟；HTTP / wait 的实际 context deadline 根据剩余时长建立，不能直接使用假墙钟时间。注入依赖必须遵守 deadline / cancel，transport 自身也不得重试；若宿主注入不合作的阻塞 transport / Wait，库不另开 goroutine 强制终止它，以免产生后台悬挂或不确定的额外请求。并发调用客户端时，注入函数也须并发安全。
 
-测试涵盖成功、全部中间态和终态、重复及回退切换、精确请求字段、STREAM / HTTPS、参数与响应校验、取消 / deadline / 总预算 / nonce TTL / device TTL、回调错误与 panic、凭据脱敏、错误信息脱敏、body 上限与关闭、重定向及所有阶段无重试。机器人名称覆盖：`settings` 恰为 JSON 字符串且解析后等于 trim 后的名称、引号 / 反斜杠 / 换行 / emoji / `<>&` 等特殊字符按 JSON 解析后的值往返、UTF-16 长度边界（64 通过、65 拒绝且零请求；32 个 emoji 通过、33 个拒绝）、空串 / 纯空白不发送、`robot_name` 缺失 / `null` / 空白 / 非字符串类型、非 `SUCCESS` 响应里的 `robot_name` 被忽略，以及命令行 `--mock --robot-name` 打印名称且不打印密钥。欢迎语覆盖：`welcome_message` 是 begin 顶层字段且 `settings` 里没有它、与 `RobotName` 同时提供互不干扰（STREAM / HTTPS）、特殊字符按 JSON 解析后的值往返、码点边界（499 个 ASCII 通过、500 个拒绝且零请求；499 个 emoji 即 998 个 UTF-16 码元通过、500 个 emoji 拒绝，证明按码点而非 UTF-16 计数）、空串 / 纯空白不发送、带欢迎语时 begin 的 `errcode != 0` 报 `API_ERROR` 且不重试。`FetchRobotName` 覆盖：恰好一次 poll 且请求体恰为 `device_code`（无 init / begin / 等待）、成功响应里的凭据不进入返回值或错误、`robot_name` 缺失 / `null` / 空白 / 非字符串、`FAIL` / `EXPIRED` → `SESSION_EXPIRED`、中间态与未知状态 → `PROTOCOL_ERROR`、空白 device code / 预取消 ctx 零请求、网络失败 / 请求超时 / 调用中取消 / 调用中 deadline 各自的错误分类且不重试、注册结果含 `DeviceCode` 且默认格式化 / JSON 序列化脱敏，以及命令行 `--mock --robot-name 灵跃 --welcome-message 你好` 输出两者（标注模拟）和改名后的名称且不含任何密钥或 device code。时间边界主要使用假时钟，真实 context 到期的最小测试使用纳秒请求预算，不实等秒级 TTL。
+测试涵盖成功、全部中间态和终态、重复及回退切换、精确请求字段、STREAM / HTTPS、参数与响应校验、取消 / deadline / 总预算 / nonce TTL / device TTL、回调错误与 panic、凭据脱敏、错误信息脱敏、body 上限与关闭、重定向及所有阶段无重试。`user_id` / `corp_id` 覆盖有值、缺失、`null`、空白、非字符串类型、非 `SUCCESS` 忽略、`FetchRobotName` 丢弃及默认格式化 / JSON 脱敏。机器人名称覆盖：`settings` 恰为 JSON 字符串且解析后等于 trim 后的名称、引号 / 反斜杠 / 换行 / emoji / `<>&` 等特殊字符按 JSON 解析后的值往返、UTF-16 长度边界（64 通过、65 拒绝且零请求；32 个 emoji 通过、33 个拒绝）、空串 / 纯空白不发送、`robot_name` 缺失 / `null` / 空白 / 非字符串类型、非 `SUCCESS` 响应里的 `robot_name` 被忽略，以及命令行 `--mock --robot-name` 打印名称且不打印密钥。欢迎语覆盖：`welcome_message` 是 begin 顶层字段且 `settings` 里没有它、与 `RobotName` 同时提供互不干扰（STREAM / HTTPS）、特殊字符按 JSON 解析后的值往返、码点边界（499 个 ASCII 通过、500 个拒绝且零请求；499 个 emoji 即 998 个 UTF-16 码元通过、500 个 emoji 拒绝，证明按码点而非 UTF-16 计数）、空串 / 纯空白不发送、带欢迎语时 begin 的 `errcode != 0` 报 `API_ERROR` 且不重试。`FetchRobotName` 覆盖：恰好一次 poll 且请求体恰为 `device_code`（无 init / begin / 等待）、成功响应里的凭据不进入返回值或错误、`robot_name` 缺失 / `null` / 空白 / 非字符串、`FAIL` / `EXPIRED` → `SESSION_EXPIRED`、中间态与未知状态 → `PROTOCOL_ERROR`、空白 device code / 预取消 ctx 零请求、网络失败 / 请求超时 / 调用中取消 / 调用中 deadline 各自的错误分类且不重试、注册结果含 `DeviceCode` 且默认格式化 / JSON 序列化脱敏，以及命令行 `--mock --robot-name 灵跃 --welcome-message 你好` 输出两者（标注模拟）和改名后的名称且不含任何密钥或 device code。时间边界主要使用假时钟，真实 context 到期的最小测试使用纳秒请求预算，不实等秒级 TTL。
 
 示例不提供自动重试、服务端取消、持久化、完整二维码 UI 或应用消息连接能力。
 

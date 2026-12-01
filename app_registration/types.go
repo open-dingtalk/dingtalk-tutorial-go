@@ -88,6 +88,11 @@ type QRCode struct {
 // failed dependency, robot taken offline, ...). It is never inferred from the
 // pre-filled Options.RobotName, which the user may change on the page.
 //
+// UserID and CorpID are the staffId of the user who completed authorization
+// and the corpId of the organization owning the application, respectively.
+// They come only from SUCCESS's user_id and corp_id. Empty means not provided;
+// they never replace the permission page's operator identity checks.
+//
 // DeviceCode is the session's device code from the begin response, always set
 // on success. It is session-sensitive exactly like the secrets above and is
 // redacted by the same representations; it is what FetchRobotName needs to
@@ -99,6 +104,8 @@ type Credentials struct {
 	RobotCode    string `json:"-"`
 	UnifiedAppID string `json:"-"`
 	RobotName    string `json:"-"`
+	UserID       string `json:"-"`
+	CorpID       string `json:"-"`
 	DeviceCode   string `json:"-"`
 	Mode         Mode   `json:"-"`
 }
@@ -109,6 +116,16 @@ func (Credentials) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Credentials string `json:"credentials"`
 	}{"[REDACTED]"})
+}
+
+// ScopeGrantInfo identifies an existing internal application and preserves the
+// registration source for the permission-grant guidance page. It deliberately
+// contains no client secret, device code, operator identity or scope list.
+// Opening URL and granting permissions are always left to the operator.
+type ScopeGrantInfo struct {
+	ClientID string
+	Source   *string
+	URL      string
 }
 
 // Options applies to a single registration. Zero Timeout means two hours.
@@ -132,15 +149,22 @@ func (Credentials) MarshalJSON() ([]byte, error) {
 // whitespace-only message means "not provided"; after trimming, 500 or more
 // Unicode code points (emoji count as one) is INVALID_OPTIONS at the validate
 // stage, before any request is made.
+//
+// OnScopeGrantReady optionally receives the scope-grant guidance link after a
+// fully validated SUCCESS result and a successful SUCCESS OnState callback. It
+// is skipped when the original Source is nil or blank. The callback only
+// delivers a link: it must not be interpreted as permission already granted,
+// and this package never opens the link or grants permissions automatically.
 type Options struct {
-	Source         *string
-	Mode           Mode
-	OutgoingURL    string
-	Timeout        time.Duration
-	RobotName      string
-	WelcomeMessage string
-	OnQRCode       func(QRCode) error
-	OnState        func(State) error
+	Source            *string
+	Mode              Mode
+	OutgoingURL       string
+	Timeout           time.Duration
+	RobotName         string
+	WelcomeMessage    string
+	OnQRCode          func(QRCode) error
+	OnState           func(State) error
+	OnScopeGrantReady func(ScopeGrantInfo) error
 }
 
 // Config configures an independent client. Zero values select safe defaults.

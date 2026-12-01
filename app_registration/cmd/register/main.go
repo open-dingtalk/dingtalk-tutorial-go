@@ -97,6 +97,16 @@ func run(ctx context.Context, args []string, out io.Writer) int {
 			fmt.Fprintln(out, "注册状态：", state)
 			return nil
 		},
+		OnScopeGrantReady: func(info registration.ScopeGrantInfo) error {
+			if *mock {
+				fmt.Fprintln(out, "scope 权限补充引导链接（模拟；未打开、未授权）：")
+			} else {
+				fmt.Fprintln(out, "scope 权限补充引导链接（仅展示；未打开、未授权，可由有权限的操作者手动访问）：")
+			}
+			fmt.Fprintln(out, info.URL)
+			fmt.Fprintln(out, "缺项、默认权限集及免审/需审和审批均由平台页面处理；此链接不代表权限已授予。")
+			return nil
+		},
 	}
 	flags.Visit(func(f *flag.Flag) {
 		if f.Name == "source" {

@@ -18,7 +18,24 @@ import (
 )
 
 const baseURL = "https://oapi.dingtalk.com"
+const scopeGrantPage = "https://open-dev.dingtalk.com/page/scope"
 const defaultTimeout = 2 * time.Hour
+
+// BuildScopeGrantLink builds the guidance link for an existing internal
+// application. It performs no I/O, opens no page and grants no permissions.
+// The platform page computes missing scopes itself; no scope list is accepted.
+func BuildScopeGrantLink(clientID string, source *string) (string, error) {
+	clientID = strings.TrimSpace(clientID)
+	if clientID == "" {
+		return "", failure(InvalidOptions, "validate")
+	}
+	query := url.Values{"clientId": []string{clientID}}
+	if source != nil {
+		// An explicitly provided source, including an empty string, is retained.
+		query.Set("source", *source)
+	}
+	return scopeGrantPage + "?" + query.Encode(), nil
+}
 
 // Client owns a redirect-disabled HTTP client and has no per-session state.
 // Construct it with NewClient; concurrent Register calls are independent.
@@ -262,6 +279,16 @@ func (c *Client) Register(ctx context.Context, opts Options) (*Credentials, erro
 		}
 		switch state {
 		case Success:
+			if opts.OnScopeGrantReady != nil && opts.Source != nil && strings.TrimSpace(*opts.Source) != "" {
+				link, err := BuildScopeGrantLink(creds.ClientID, opts.Source)
+				if err != nil {
+					return nil, err
+				}
+				info := ScopeGrantInfo{ClientID: creds.ClientID, Source: opts.Source, URL: link}
+				if err := c.notify(ctx, end, func() error { return opts.OnScopeGrantReady(info) }); err != nil {
+					return nil, err
+				}
+			}
 			return creds, nil
 		case Fail:
 			return nil, failure(RegistrationFailed, "poll")
@@ -416,6 +443,21 @@ func credentials(m map[string]any, requested Mode, deviceCode string) (*Credenti
 		return nil, err
 	}
 	result.RobotName = name
+	for key, target := range map[string]*string{
+		"user_id": &result.UserID, "corp_id": &result.CorpID,
+	} {
+		value, exists := m[key]
+		if !exists || value == nil {
+			continue
+		}
+		s, ok := value.(string)
+		if !ok {
+			return nil, failure(ProtocolError, "poll")
+		}
+		if strings.TrimSpace(s) != "" {
+			*target = s
+		}
+	}
 	return result, nil
 }
 

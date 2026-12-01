@@ -7,9 +7,10 @@ import (
 	"testing"
 )
 
-// sessionData is every simulated session or credential value the mock puts on
-// the wire; none of them may reach the example's output.
-var sessionData = []string{"demo-secret", "demo-id", "demo-device", "demo-user", "demo-nonce", "demo-agent", "demo-robot", "demo-app"}
+// sessionData contains the simulated secrets and session values that must not
+// reach the example's output. The non-secret client ID is intentionally present
+// in the scope guidance link required after a successful mock registration.
+var sessionData = []string{"demo-secret", "demo-device", "demo-user", "demo-nonce", "demo-agent", "demo-robot", "demo-app"}
 
 func TestHelpAndOfflineMock(t *testing.T) {
 	for _, args := range [][]string{nil, {"--help"}, {"--mock"}, {"--mock", "--mode", "HTTPS", "--outgoing-url", "https://example.test/callback"}} {
@@ -30,6 +31,9 @@ func TestHelpAndOfflineMock(t *testing.T) {
 		if !strings.Contains(text, "https://example.test/verify?demo") {
 			t.Fatal("offline mock did not show the verification link to the user")
 		}
+		if strings.Contains(text, "scope 权限补充引导链接") {
+			t.Fatal("mock generated a scope link without a non-blank source")
+		}
 		// The mock also demonstrates the read-only name query, labelled as
 		// simulated rather than server-returned, and prints no welcome
 		// message unless one was provided.
@@ -48,6 +52,44 @@ func TestHelpAndOfflineMock(t *testing.T) {
 			if strings.Contains(text, sensitive) {
 				t.Fatal("example printed session data or credentials")
 			}
+		}
+	}
+}
+
+func TestMockScopeGrantLinkPreservesSourceWithoutSecrets(t *testing.T) {
+	for _, source := range []string{"demo-source", "中文 & 空格 😀#?="} {
+		var out bytes.Buffer
+		if code := run(context.Background(), []string{"--mock", "--robot-name", "灵跃", "--welcome-message", "你好", "--source", source}, &out); code != 0 {
+			t.Fatalf("exit %d: %s", code, out.String())
+		}
+		text := out.String()
+		for _, want := range []string{"scope 权限补充引导链接（模拟；未打开、未授权）", "clientId=demo-id", "source=", "缺项、默认权限集及免审/需审和审批均由平台页面处理"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("output lacks %q:\n%s", want, text)
+			}
+		}
+		if !strings.Contains(text, "source=demo-source") && !strings.Contains(text, "%E4%B8%AD%E6%96%87") {
+			t.Fatal("scope link did not preserve the source")
+		}
+		for _, sensitive := range sessionData {
+			if strings.Contains(text, sensitive) {
+				t.Fatal("scope demo printed session data or credentials")
+			}
+		}
+		if strings.Contains(text, "scopes=") || strings.Contains(text, "scope=") {
+			t.Fatal("scope demo put a scope list into the URL")
+		}
+	}
+}
+
+func TestMockBlankSourceDoesNotPrintScopeGrantLink(t *testing.T) {
+	for _, source := range []string{"", "  ", "\u3000"} {
+		var out bytes.Buffer
+		if code := run(context.Background(), []string{"--mock", "--source", source}, &out); code != 0 {
+			t.Fatalf("exit %d: %s", code, out.String())
+		}
+		if strings.Contains(out.String(), "scope 权限补充引导链接") {
+			t.Fatalf("blank source %q produced a misleading scope link", source)
 		}
 	}
 }

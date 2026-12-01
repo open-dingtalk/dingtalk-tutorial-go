@@ -643,6 +643,111 @@ func TestSuccessRobotName(t *testing.T) {
 	}
 }
 
+func TestSuccessUserAndCorpIDs(t *testing.T) {
+	for _, key := range []string{"user_id", "corp_id"} {
+		t.Run(key, func(t *testing.T) {
+			cases := []struct {
+				name   string
+				value  any
+				remove bool
+				want   string
+				fails  bool
+			}{
+				{"absent", nil, true, "", false},
+				{"null", nil, false, "", false},
+				{"empty", "", false, "", false},
+				{"blank", " \t\n\r　", false, "", false},
+				{"value", "000123", false, "000123", false},
+				{"not trimmed", "  identity  ", false, "  identity  ", false},
+				{"number", 7, false, "", true},
+				{"float", 1.5, false, "", true},
+				{"boolean", false, false, "", true},
+				{"object", map[string]any{}, false, "", true},
+				{"array", []any{}, false, "", true},
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					steps := standardSteps()
+					steps[2].body = mutateJSON(t, successJSON, key, tc.value, tc.remove)
+					h := newHarness(t, steps...)
+					creds, err := h.client.Register(context.Background(), h.options())
+					if tc.fails {
+						assertError(t, err, ProtocolError, "poll")
+						if creds != nil || len(h.states) != 0 {
+							t.Fatal("invalid operator identity notified success")
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := creds.UserID
+					other := creds.CorpID
+					if key == "corp_id" {
+						got, other = other, got
+					}
+					if got != tc.want || other != "" || !reflect.DeepEqual(h.states, []State{Success}) {
+						t.Fatalf("identity=%q, other=%q; want %q and empty", got, other, tc.want)
+					}
+				})
+			}
+		})
+	}
+
+	steps := standardSteps()
+	steps[2].body = strings.TrimSuffix(successJSON, "}") + `,"user_id":"staff-000123","corp_id":"corp-000456"}`
+	h := newHarness(t, steps...)
+	opts := h.options()
+	opts.RobotName = "staff-000123" // Never a source for either identity field.
+	creds, err := h.client.Register(context.Background(), opts)
+	if err != nil || creds.UserID != "staff-000123" || creds.CorpID != "corp-000456" {
+		t.Fatalf("operator identity lost or inferred: %#v, %v", creds, err)
+	}
+}
+
+func TestOperatorIdentityIgnoredOutsideSuccess(t *testing.T) {
+	const stray = `"user_id":"stray-staff-private","corp_id":"stray-corp-private","client_id":"id-private","client_secret":"secret-private"`
+	steps := standardSteps()
+	steps[2].body = fmt.Sprintf(`{"errcode":0,"status":"WAITING",%s}`, stray)
+	steps = append(steps, step{stage: "poll", body: successJSON})
+	h := newHarness(t, steps...)
+	creds, err := h.client.Register(context.Background(), h.options())
+	if err != nil || creds.UserID != "" || creds.CorpID != "" {
+		t.Fatal("identity from an intermediate poll surfaced or was inferred")
+	}
+	for _, tc := range []struct {
+		state State
+		code  Code
+	}{{Fail, RegistrationFailed}, {Expired, SessionExpired}, {"UNKNOWN", ProtocolError}} {
+		steps := standardSteps()
+		steps[2].body = fmt.Sprintf(`{"errcode":0,"status":%q,%s}`, tc.state, stray)
+		h := newHarness(t, steps...)
+		creds, err := h.client.Register(context.Background(), h.options())
+		assertError(t, err, tc.code, "poll")
+		assertNoSensitiveError(t, err, "stray-staff-private", "stray-corp-private", "id-private")
+		if creds != nil || len(h.calls) != 3 {
+			t.Fatal("terminal response with identity returned credentials or kept polling")
+		}
+	}
+}
+
+func TestFetchRobotNameDiscardsOperatorIdentity(t *testing.T) {
+	body := strings.TrimSuffix(renamedJSON, "}") + `,"user_id":"staff-private","corp_id":"corp-private"}`
+	h := newHarness(t, step{stage: "poll", body: body})
+	name, err := h.client.FetchRobotName(context.Background(), "device-private")
+	if err != nil || name != "灵跃（已改名）" {
+		t.Fatalf("got %q, %v", name, err)
+	}
+	for _, identity := range []string{"staff-private", "corp-private"} {
+		if strings.Contains(name, identity) {
+			t.Fatal("FetchRobotName exposed operator identity")
+		}
+	}
+	if !reflect.DeepEqual(h.calls, []string{"poll"}) || len(h.waits) != 0 {
+		t.Fatal("FetchRobotName did not remain a single read-only poll")
+	}
+}
+
 func TestRobotNameIgnoredOutsideSuccess(t *testing.T) {
 	// Intermediate and terminal responses that smuggle robot_name (and even
 	// credentials) must neither surface them nor disturb the normal flow.
@@ -942,7 +1047,7 @@ func TestFetchRobotNameNonSuccessStatuses(t *testing.T) {
 	// Only FAIL and EXPIRED (the latter is what an expired device code
 	// reports) have a meaning; intermediate and unknown statuses do not name
 	// anything. Stray fields must not surface either way.
-	const stray = `"robot_name":"stray-private","client_id":"id-private","client_secret":"secret-private","fail_reason":"fail_reason"`
+	const stray = `"robot_name":"stray-private","user_id":"stray-staff-private","corp_id":"stray-corp-private","client_id":"id-private","client_secret":"secret-private","fail_reason":"fail_reason"`
 	for _, status := range []string{"FAIL", "EXPIRED", "WAITING", "SCANNED", "CREATING", "SELECTING", "PUBLISHING", "APPROVING", "UNKNOWN", "success", "  ", ""} {
 		want := ProtocolError
 		if status == "FAIL" || status == "EXPIRED" {
@@ -955,7 +1060,7 @@ func TestFetchRobotNameNonSuccessStatuses(t *testing.T) {
 			if name != "" || !reflect.DeepEqual(h.calls, []string{"poll"}) || len(h.waits) != 0 {
 				t.Fatal("non-SUCCESS status returned a name or kept polling")
 			}
-			assertNoSensitiveError(t, err, "stray-private", "id-private")
+			assertNoSensitiveError(t, err, "stray-private", "stray-staff-private", "stray-corp-private", "id-private")
 		})
 	}
 	for _, body := range []string{`{"errcode":0}`, `{"errcode":0,"status":null}`, `{"errcode":0,"status":7}`, `{"errcode":0,"status":true}`, `{"errcode":0,"status":[]}`} {
